@@ -146,13 +146,24 @@ elif page == "AI PPE Detection":
             async_processing=True,
         )
         if ctx.video_processor:
-            ctx.video_processor.conf = conf_threshold
-            ctx.video_processor.rev = review_threshold
-            ctx.video_processor.mask = include_mask
-            s = ctx.video_processor.latest_summary
+            with ctx.video_processor.lock:
+                ctx.video_processor.conf = conf_threshold
+                ctx.video_processor.rev = review_threshold
+                ctx.video_processor.mask = include_mask
+                s = dict(ctx.video_processor.latest_summary)
+                snap_bgr = ctx.video_processor.latest_img_bgr
+                snap_res = ctx.video_processor.latest_res
+
             st.info(
                 f"Workers: {s['total_workers']} | Compliant: {s['compliant_workers']} | Violations in frame: {s['violations']}"
             )
+
+            if st.button("Log Current Live Frame") and snap_bgr is not None and snap_res is not None:
+                vids = record_outcome(snap_bgr.copy(), snap_res, "Live Camera")
+                if vids:
+                    st.warning("Violation logged: " + ", ".join(vids))
+                else:
+                    st.success("Compliant inspection logged!")
 
     with t3:
         snap = st.camera_input("Take photo")

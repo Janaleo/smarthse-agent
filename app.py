@@ -81,44 +81,44 @@ elif page == "AI PPE Detection":
                 st.warning("Violation logged (Pending Verification): " + ", ".join(vids))
             else:
                 st.success("Compliant!")
-    with t2:
-        st.caption("Direct MacBook camera stream (requires 5 consecutive violation frames before logging an alert).")
-        run_live = st.toggle("Start Live Camera", value=False)
-        frame_slot = st.empty()
-        status_slot = st.empty()
-        if run_live:
-            cap = cv2.VideoCapture(0, cv2.CAP_AVFOUNDATION); time.sleep(0.3)
-            if not cap.isOpened():
-                st.error("Could not open camera (index 0). Check Camera permissions in Mac System Settings > Privacy & Security > Camera.")
-            else:
-                consec = 0
-                last_log = 0.0
-                logged_any = []
-                stop_btn = st.button("Stop Camera")
-                while run_live and not stop_btn:
-                    ok, frm = cap.read()
-                    if not ok:
-                        status_slot.warning("Unable to read frame from camera.")
-                        break
-                    res = analyze_frame(model, frm, conf_threshold, review_threshold, include_mask)
-                    ann = res["annotated_bgr"]
-                    vlist = res["detected_violations"]
-                    if vlist:
-                        consec += 1
-                        if consec >= 5 and (time.time() - last_log) > 15:
-                            new_ids = record_outcome(frm, res, "Live Camera")
-                            logged_any.extend(new_ids)
-                            last_log = time.time()
-                            consec = 0
-                    else:
-                        consec = 0
-                    frame_slot.image(cv2.cvtColor(ann, cv2.COLOR_BGR2RGB), channels="RGB", use_container_width=True)
-                    msg = f"Workers: {res['summary']['total_workers']} | Compliant: {res['summary']['compliant_workers']} | Violations in frame: {len(vlist)}"
-                    if logged_any:
-                        msg += " | Logged: " + ", ".join(logged_any[-5:])
-                    status_slot.info(msg)
-                    time.sleep(0.05)
-                cap.release()
+   with t2:
+        st.caption("Browser live camera stream via WebRTC (click START and allow camera permission).")
+
+        class PPEVideoProcessor(VideoProcessorBase):
+            def __init__(self):
+                self.conf = conf_threshold
+                self.rev = review_threshold
+                self.mask = include_mask
+                self.latest_summary = {"total_workers": 0, "compliant_workers": 0, "violations": 0}
+
+            def recv(self, frame: av.VideoFrame) -> av.VideoFrame:
+                img_bgr = frame.to_ndarray(format="bgr24")
+                res = analyze_frame(model, img_bgr, self.conf, self.rev, self.mask)
+                self.latest_summary = {
+                    "total_workers": res["summary"]["total_workers"],
+                    "compliant_workers": res["summary"]["compliant_workers"],
+                    "violations": len(res["detected_violations"]),
+                }
+                return av.VideoFrame.from_ndarray(res["annotated_bgr"], format="bgr24")
+
+        rtc_cfg = RTCConfiguration(
+            {"iceServers": [{"urls": ["stun:stun.l.google.com:19302"]}]}
+        )
+        ctx = webrtc_streamer(
+            key="smarthse-live-cam",
+            video_processor_factory=PPEVideoProcessor,
+            rtc_configuration=rtc_cfg,
+            media_stream_constraints={"video": True, "audio": False},
+            async_processing=True,
+        )
+        if ctx.video_processor:
+            ctx.video_processor.conf = conf_threshold
+            ctx.video_processor.rev = review_threshold
+            ctx.video_processor.mask = include_mask
+            s = ctx.video_processor.latest_summary
+            st.info(
+                f"Workers: {s['total_workers']} | Compliant: {s['compliant_workers']} | Violations in frame: {s['violations']}"
+            )
 
     with t3:
         snap = st.camera_input("Take photo")
@@ -154,6 +154,7 @@ elif page == "Violation Appeals (Saher)":
                     if st.form_submit_button("Submit Appeal"):
                         ep = None
                         if ev:
+                            os.makedirs("evidence/appeals", exist_ok=True)
                             ep = f"evidence/appeals/{vid}_appeal.jpg"
                             Image.open(ev).convert("RGB").save(ep)
                         submit_worker_appeal(vid, wn, wi, rs, ep)

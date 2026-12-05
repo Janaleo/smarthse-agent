@@ -1,14 +1,31 @@
-import os, time, json, threading
+import json, threading
 from datetime import datetime
 import cv2, numpy as np, pandas as pd, plotly.express as px
 from PIL import Image
 import streamlit as st, av
 from streamlit_webrtc import webrtc_streamer, VideoProcessorBase, RTCConfiguration
-from database import init_db, log_inspection, create_violation_record, submit_worker_appeal, process_officer_decision, get_violations_df, get_inspections_df, get_review_history
-from detector import load_yolo_model, analyze_frame, save_evidence_images
+from detector import load_yolo_model, analyze_frame
 
 st.set_page_config(page_title="SmartHSE Agent", layout="wide")
-init_db()
+
+
+def init_session_data():
+    if "inspections" not in st.session_state:
+        st.session_state["inspections"] = []
+    if "violations" not in st.session_state:
+        st.session_state["violations"] = []
+    if "review_history" not in st.session_state:
+        st.session_state["review_history"] = []
+
+
+def reset_session_data():
+    for key in ["inspections", "violations", "review_history", "sig", "vids", "live_snap"]:
+        if key in st.session_state:
+            del st.session_state[key]
+    init_session_data()
+
+
+init_session_data()
 
 
 @st.cache_resource
@@ -17,6 +34,89 @@ def get_model():
 
 
 model = get_model()
+
+
+def get_inspections_df():
+    if not st.session_state["inspections"]:
+        return pd.DataFrame(columns=["timestamp", "source_type", "site_id", "camera_id", "total_workers", "compliant_workers", "violations_count"])
+    return pd.DataFrame(st.session_state["inspections"])
+
+
+def get_violations_df():
+    if not st.session_state["violations"]:
+        return pd.DataFrame(columns=["violation_id", "timestamp", "site_id", "camera_id", "source_type", "violation_type", "confidence", "is_low_confidence", "status", "worker_name", "worker_id", "appeal_reason", "reviewed_by", "officer_notes"])
+    return pd.DataFrame(st.session_state["violations"])
+
+
+def get_review_history(violation_id):
+    rows = [r for r in st.session_state["review_history"] if r["violation_id"] == violation_id]
+    if not rows:
+        return pd.DataFrame(columns=["timestamp", "reviewed_by", "decision", "notes"])
+    return pd.DataFrame(rows)
+
+
+def log_inspection(src_type, site_val, cam_val, total_w, comp_w, viol_c):
+    st.session_state["inspections"].append({
+        "timestamp": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+        "source_type": src_type,
+        "site_id": site_val,
+        "camera_id": cam_val,
+        "total_workers": int(total_w),
+        "compliant_workers": int(comp_w),
+        "violations_count": int(viol_c),
+    })
+
+
+def create_violation_record(vid, site_val, cam_val, src_type, v_type, conf, is_low_conf, det_j, orig_bgr, ann_bgr):
+    st.session_state["violations"].append({
+        "violation_id": vid,
+        "timestamp": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+        "site_id": site_val,
+        "camera_id": cam_val,
+        "source_type": src_type,
+        "violation_type": v_type,
+        "confidence": float(conf),
+        "is_low_confidence": bool(is_low_conf),
+        "status": "Pending Verification",
+        "detections": det_j,
+        "original_img_bgr": orig_bgr.copy() if orig_bgr is not None else None,
+        "annotated_img_bgr": ann_bgr.copy() if ann_bgr is not None else None,
+        "appeal_evidence_bgr": None,
+        "worker_name": "",
+        "worker_id": "",
+        "appeal_reason": "",
+        "reviewed_by": "",
+        "officer_notes": "",
+    })
+
+
+def submit_worker_appeal(vid, worker_name, worker_id, reason, ev_bgr):
+    for v in st.session_state["violations"]:
+        if v["violation_id"] == vid:
+            v["worker_name"] = worker_name
+            v["worker_id"] = worker_id
+            v["appeal_reason"] = reason
+            v["status"] = "Under Appeal Review"
+            if ev_bgr is not None:
+                v["appeal_evidence_bgr"] = ev_bgr.copy()
+            break
+
+
+def process_officer_decision(vid, decision, officer_name, notes):
+    for v in st.session_state["violations"]:
+        if v["violation_id"] == vid:
+            v["status"] = decision
+            v["reviewed_by"] = officer_name
+            v["officer_notes"] = notes
+            break
+    st.session_state["review_history"].append({
+        "violation_id": vid,
+        "timestamp": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+        "reviewed_by": officer_name,
+        "decision": decision,
+        "notes": notes,
+    })
+
 
 with st.sidebar:
     st.title("SmartHSE Agent")
@@ -35,6 +135,10 @@ with st.sidebar:
     conf_threshold = st.slider("Confidence Threshold", 0.20, 0.90, 0.40, 0.05)
     review_threshold = st.slider("Low Confidence Review (<)", 0.45, 0.95, 0.65, 0.05)
     include_mask = st.checkbox("Enforce Safety Mask (NO-Mask)", value=False)
+    st.divider()
+    if st.button("Reset Demo Data", use_container_width=True):
+        reset_session_data()
+        st.rerun()
 
 st.title("SmartHSE Agent -- Industrial PPE & Human-in-the-Loop Safety Platform")
 
@@ -45,7 +149,7 @@ def record_outcome(img_bgr, analysis, src_type):
     log_inspection(src_type, site_id, camera_id, s["total_workers"], s["compliant_workers"], len(vlist))
     ids = []
     if vlist:
-        base_vid, orig_p, ann_p = save_evidence_images(img_bgr, analysis["annotated_bgr"])
+        base_vid = f"VIO-{datetime.now().strftime('%H%M%S')}-{len(st.session_state['violations']) + 1}"
         det_j = json.dumps(analysis["detections"])
         for i, v in enumerate(vlist):
             vid = base_vid if i == 0 else f"{base_vid}-{i+1}"
@@ -58,8 +162,8 @@ def record_outcome(img_bgr, analysis, src_type):
                 v["confidence"],
                 v["is_low_confidence"],
                 det_j,
-                orig_p,
-                ann_p,
+                img_bgr,
+                analysis["annotated_bgr"],
             )
             ids.append(vid)
     return ids
@@ -195,21 +299,20 @@ elif page == "Violation Appeals (Saher)":
                 st.info("No violations eligible for appeal.")
             else:
                 vid = st.selectbox("Select Violation ID", elig["violation_id"].tolist())
-                row = elig[elig["violation_id"] == vid].iloc[0]
-                if os.path.exists(row["annotated_img_path"]):
-                    st.image(row["annotated_img_path"], width=400)
+                rec = next(x for x in st.session_state["violations"] if x["violation_id"] == vid)
+                if rec["annotated_img_bgr"] is not None:
+                    st.image(cv2.cvtColor(rec["annotated_img_bgr"], cv2.COLOR_BGR2RGB), width=400)
                 with st.form("app_form"):
                     wn = st.text_input("Worker Name")
                     wi = st.text_input("Worker ID")
                     rs = st.text_area("Objection Reason")
                     ev = st.file_uploader("Counter-Evidence Photo", type=["jpg", "jpeg", "png"])
                     if st.form_submit_button("Submit Appeal"):
-                        ep = None
+                        ev_bgr = None
                         if ev:
-                            os.makedirs("evidence/appeals", exist_ok=True)
-                            ep = f"evidence/appeals/{vid}_appeal.jpg"
-                            Image.open(ev).convert("RGB").save(ep)
-                        submit_worker_appeal(vid, wn, wi, rs, ep)
+                            ev_pil = Image.open(ev).convert("RGB")
+                            ev_bgr = cv2.cvtColor(np.array(ev_pil), cv2.COLOR_RGB2BGR)
+                        submit_worker_appeal(vid, wn, wi, rs, ev_bgr)
                         st.success("Appeal submitted!")
                         st.rerun()
         with rt2:
@@ -218,13 +321,15 @@ elif page == "Violation Appeals (Saher)":
             if not fdf.empty:
                 rvid = st.selectbox("Select Case", fdf["violation_id"].tolist())
                 c = fdf[fdf["violation_id"] == rvid].iloc[0]
-                cols = st.columns(3 if c["appeal_evidence_path"] else 2)
-                if os.path.exists(c["original_img_path"]):
-                    cols[0].image(c["original_img_path"], caption="Original")
-                if os.path.exists(c["annotated_img_path"]):
-                    cols[1].image(c["annotated_img_path"], caption="AI Annotated")
-                if c["appeal_evidence_path"] and os.path.exists(c["appeal_evidence_path"]):
-                    cols[2].image(c["appeal_evidence_path"], caption="Worker Evidence")
+                rec = next(x for x in st.session_state["violations"] if x["violation_id"] == rvid)
+                has_ev = rec["appeal_evidence_bgr"] is not None
+                cols = st.columns(3 if has_ev else 2)
+                if rec["original_img_bgr"] is not None:
+                    cols[0].image(cv2.cvtColor(rec["original_img_bgr"], cv2.COLOR_BGR2RGB), caption="Original")
+                if rec["annotated_img_bgr"] is not None:
+                    cols[1].image(cv2.cvtColor(rec["annotated_img_bgr"], cv2.COLOR_BGR2RGB), caption="AI Annotated")
+                if has_ev:
+                    cols[2].image(cv2.cvtColor(rec["appeal_evidence_bgr"], cv2.COLOR_BGR2RGB), caption="Worker Evidence")
                 st.write(f"Type: {c['violation_type']} | Conf: {c['confidence']*100:.1f}% | Status: {c['status']}")
                 if c["worker_name"]:
                     st.info(f"Appeal by {c['worker_name']} ({c['worker_id']}): {c['appeal_reason']}")
@@ -241,8 +346,9 @@ elif page == "Violation Appeals (Saher)":
 elif page == "Violation History & Reports":
     viol_df = get_violations_df()
     if not viol_df.empty:
-        st.dataframe(viol_df[["violation_id", "timestamp", "site_id", "camera_id", "violation_type", "confidence", "status", "worker_name", "reviewed_by"]], use_container_width=True, hide_index=True)
-        st.download_button("Download CSV Report", viol_df.to_csv(index=False).encode("utf-8"), "SmartHSE_Report.csv", "text/csv")
+        export_cols = [col for col in ["violation_id", "timestamp", "site_id", "camera_id", "violation_type", "confidence", "status", "worker_name", "reviewed_by"] if col in viol_df.columns]
+        st.dataframe(viol_df[export_cols], use_container_width=True, hide_index=True)
+        st.download_button("Download CSV Report", viol_df[export_cols].to_csv(index=False).encode("utf-8"), "SmartHSE_Report.csv", "text/csv")
 
 elif page == "Safety & AI Analytics":
     viol_df = get_violations_df()

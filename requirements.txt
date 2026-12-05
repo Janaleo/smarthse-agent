@@ -5,3 +5,5 @@ pandas
 plotly
 Pillow
 numpy
+streamlit-webrtc
+av

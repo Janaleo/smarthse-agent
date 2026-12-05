@@ -117,16 +117,22 @@ elif page == "AI PPE Detection":
                 self.conf = conf_threshold
                 self.rev = review_threshold
                 self.mask = include_mask
+                self.lock = threading.Lock()
+                self.latest_img_bgr = None
+                self.latest_res = None
                 self.latest_summary = {"total_workers": 0, "compliant_workers": 0, "violations": 0}
 
             def recv(self, frame: av.VideoFrame) -> av.VideoFrame:
                 img_bgr = frame.to_ndarray(format="bgr24")
                 res = analyze_frame(model, img_bgr, self.conf, self.rev, self.mask)
-                self.latest_summary = {
-                    "total_workers": res["summary"]["total_workers"],
-                    "compliant_workers": res["summary"]["compliant_workers"],
-                    "violations": len(res["detected_violations"]),
-                }
+                with self.lock:
+                    self.latest_img_bgr = img_bgr
+                    self.latest_res = res
+                    self.latest_summary = {
+                        "total_workers": res["summary"]["total_workers"],
+                        "compliant_workers": res["summary"]["compliant_workers"],
+                        "violations": len(res["detected_violations"]),
+                    }
                 return av.VideoFrame.from_ndarray(res["annotated_bgr"], format="bgr24")
 
         rtc_cfg = RTCConfiguration(

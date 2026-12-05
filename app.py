@@ -154,16 +154,23 @@ elif page == "AI PPE Detection":
                 snap_bgr = ctx.video_processor.latest_img_bgr
                 snap_res = ctx.video_processor.latest_res
 
+            if snap_bgr is not None and snap_res is not None:
+                st.session_state["live_snap"] = (snap_bgr.copy(), snap_res)
+
             st.info(
                 f"Workers: {s['total_workers']} | Compliant: {s['compliant_workers']} | Violations in frame: {s['violations']}"
             )
 
-            if st.button("Log Current Live Frame") and snap_bgr is not None and snap_res is not None:
-                vids = record_outcome(snap_bgr.copy(), snap_res, "Live Camera")
-                if vids:
-                    st.warning("Violation logged: " + ", ".join(vids))
+            if st.button("Log Current Live Frame"):
+                saved = st.session_state.get("live_snap")
+                if saved is not None:
+                    vids = record_outcome(saved[0], saved[1], "Live Camera")
+                    if vids:
+                        st.warning("Violation logged: " + ", ".join(vids))
+                    else:
+                        st.success("Compliant inspection logged!")
                 else:
-                    st.success("Compliant inspection logged!")
+                    st.warning("No frame captured yet. Wait 1 second and try again.")
 
     with t3:
         snap = st.camera_input("Take photo")

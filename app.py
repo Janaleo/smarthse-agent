@@ -10,15 +10,26 @@ from detector import load_yolo_model, analyze_frame, save_evidence_images
 st.set_page_config(page_title="SmartHSE Agent", layout="wide")
 init_db()
 
+
 @st.cache_resource
 def get_model():
     return load_yolo_model("models/best.pt")
+
 
 model = get_model()
 
 with st.sidebar:
     st.title("SmartHSE Agent")
-    page = st.radio("Navigation", ["Main Dashboard", "AI PPE Detection", "Violation Appeals (Saher)", "Violation History & Reports", "Safety & AI Analytics"])
+    page = st.radio(
+        "Navigation",
+        [
+            "Main Dashboard",
+            "AI PPE Detection",
+            "Violation Appeals (Saher)",
+            "Violation History & Reports",
+            "Safety & AI Analytics",
+        ],
+    )
     site_id = st.selectbox("Site ID", ["SITE-YANBU-01", "SITE-JUBAIL-02", "SITE-RIYADH-03"])
     camera_id = st.selectbox("Camera ID", ["CAM-GATE-A", "CAM-CRANE-02", "IPAD-MOBILE-01"])
     conf_threshold = st.slider("Confidence Threshold", 0.20, 0.90, 0.40, 0.05)
@@ -26,6 +37,7 @@ with st.sidebar:
     include_mask = st.checkbox("Enforce Safety Mask (NO-Mask)", value=False)
 
 st.title("SmartHSE Agent -- Industrial PPE & Human-in-the-Loop Safety Platform")
+
 
 def record_outcome(img_bgr, analysis, src_type):
     s = analysis["summary"]
@@ -37,9 +49,21 @@ def record_outcome(img_bgr, analysis, src_type):
         det_j = json.dumps(analysis["detections"])
         for i, v in enumerate(vlist):
             vid = base_vid if i == 0 else f"{base_vid}-{i+1}"
-            create_violation_record(vid, site_id, camera_id, src_type, v["violation_type"], v["confidence"], v["is_low_confidence"], det_j, orig_p, ann_p)
+            create_violation_record(
+                vid,
+                site_id,
+                camera_id,
+                src_type,
+                v["violation_type"],
+                v["confidence"],
+                v["is_low_confidence"],
+                det_j,
+                orig_p,
+                ann_p,
+            )
             ids.append(vid)
     return ids
+
 
 if page == "Main Dashboard":
     insp_df = get_inspections_df()
@@ -56,7 +80,10 @@ if page == "Main Dashboard":
     c4.metric("Pending HSE Review", pend_r)
     c5.metric("Compliance %", f"{rate}%")
     if not act_v.empty:
-        st.plotly_chart(px.bar(act_v["violation_type"].value_counts().reset_index(), x="violation_type", y="count", title="Violations by Type"), use_container_width=True)
+        st.plotly_chart(
+            px.bar(act_v["violation_type"].value_counts().reset_index(), x="violation_type", y="count", title="Violations by Type"),
+            use_container_width=True,
+        )
     if not viol_df.empty:
         st.subheader("Recent Violations")
         st.dataframe(viol_df[["violation_id", "timestamp", "violation_type", "confidence", "status"]].head(10), use_container_width=True, hide_index=True)
@@ -81,7 +108,8 @@ elif page == "AI PPE Detection":
                 st.warning("Violation logged (Pending Verification): " + ", ".join(vids))
             else:
                 st.success("Compliant!")
-   with t2:
+
+    with t2:
         st.caption("Browser live camera stream via WebRTC (click START and allow camera permission).")
 
         class PPEVideoProcessor(VideoProcessorBase):
@@ -167,11 +195,15 @@ elif page == "Violation Appeals (Saher)":
                 rvid = st.selectbox("Select Case", fdf["violation_id"].tolist())
                 c = fdf[fdf["violation_id"] == rvid].iloc[0]
                 cols = st.columns(3 if c["appeal_evidence_path"] else 2)
-                if os.path.exists(c["original_img_path"]): cols[0].image(c["original_img_path"], caption="Original")
-                if os.path.exists(c["annotated_img_path"]): cols[1].image(c["annotated_img_path"], caption="AI Annotated")
-                if c["appeal_evidence_path"] and os.path.exists(c["appeal_evidence_path"]): cols[2].image(c["appeal_evidence_path"], caption="Worker Evidence")
+                if os.path.exists(c["original_img_path"]):
+                    cols[0].image(c["original_img_path"], caption="Original")
+                if os.path.exists(c["annotated_img_path"]):
+                    cols[1].image(c["annotated_img_path"], caption="AI Annotated")
+                if c["appeal_evidence_path"] and os.path.exists(c["appeal_evidence_path"]):
+                    cols[2].image(c["appeal_evidence_path"], caption="Worker Evidence")
                 st.write(f"Type: {c['violation_type']} | Conf: {c['confidence']*100:.1f}% | Status: {c['status']}")
-                if c["worker_name"]: st.info(f"Appeal by {c['worker_name']} ({c['worker_id']}): {c['appeal_reason']}")
+                if c["worker_name"]:
+                    st.info(f"Appeal by {c['worker_name']} ({c['worker_id']}): {c['appeal_reason']}")
                 with st.form("off_form"):
                     on = st.text_input("Officer Name", value="Eng. Sarah")
                     dec = st.radio("Decision", ["Dismissed (Appeal Approved)", "Confirmed Violation", "Additional Evidence Requested"])
